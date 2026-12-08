@@ -1,37 +1,131 @@
 import streamlit as st
 import pandas as pd
-from pathlib import Path
-st.set_page_config(page_title="EduPro Analytics", page_icon="📊", layout="wide")
-DATA = Path(__file__).resolve().parent.parent / "data"
-@st.cache_data
-def load():
-    users = pd.read_csv(DATA/"users.csv")
-    courses = pd.read_csv(DATA/"courses.csv")
-    teachers = pd.read_csv(DATA/"teachers.csv")
-    tx = pd.read_csv(DATA/"transactions.csv", parse_dates=["TransactionDate"])
-    return users, courses, teachers, tx
-users, courses, teachers, tx = load()
-st.title("EduPro Online Learning Platform – Analytics")
-st.caption("Internship project | Users, courses, teachers and transaction analysis")
-cats = st.sidebar.multiselect("Course category", sorted(courses.CourseCategory.dropna().unique()))
-pays = st.sidebar.multiselect("Payment method", sorted(tx.PaymentMethod.dropna().unique()))
-f = tx.merge(courses, on="CourseID", how="left")
-if cats: f = f[f.CourseCategory.isin(cats)]
-if pays: f = f[f.PaymentMethod.isin(pays)]
-a,b,c,d = st.columns(4)
-a.metric("Transactions", f"{len(f):,}")
-b.metric("Transaction amount", f"{f.Amount.sum():,.2f}")
-c.metric("Transacting users", f"{f.UserID.nunique():,}")
-d.metric("Courses represented", f"{f.CourseID.nunique():,}")
-left,right = st.columns(2)
-with left:
-    st.subheader("Monthly transaction amount")
-    st.line_chart(f.assign(Month=f.TransactionDate.dt.to_period("M").astype(str)).groupby("Month").Amount.sum())
-with right:
-    st.subheader("Amount by course category")
-    st.bar_chart(f.groupby("CourseCategory").Amount.sum().sort_values(ascending=False))
-st.subheader("Payment method")
-st.dataframe(f.groupby("PaymentMethod").agg(Transactions=("TransactionID","count"), Amount=("Amount","sum")), use_container_width=True)
-st.subheader("Top courses")
-st.dataframe(f.groupby("CourseName").agg(Transactions=("TransactionID","count"), Amount=("Amount","sum")).sort_values("Transactions", ascending=False).head(10), use_container_width=True)
-st.caption("Amount is the sum of the supplied Amount field; zero-amount rows remain included in transaction counts.")
+import matplotlib.pyplot as plt
+from sklearn.preprocessing import StandardScaler, OneHotEncoder
+from sklearn.compose import ColumnTransformer
+from sklearn.cluster import KMeans
+from sklearn.metrics import silhouette_score
+import os
+
+st.set_page_config(
+    page_title="European Bank Analytics",
+    page_icon="🏦",
+    layout="wide"
+)
+
+st.title("🏦 European Banking Analytics")
+st.subheader("Customer Segmentation & Churn Pattern Analysis")
+
+# Load dataset
+paths = [
+    "data/European_Bank(1).csv",
+    "../data/European_Bank(1).csv",
+    "European_Bank(1).csv"
+]
+
+df = None
+for path in paths:
+    if os.path.exists(path):
+        df = pd.read_csv(path)
+        break
+
+if df is None:
+    uploaded = st.sidebar.file_uploader("Upload European Bank CSV", type=["csv"])
+    if uploaded:
+        df = pd.read_csv(uploaded)
+    else:
+        st.warning("Please upload the European banking CSV dataset.")
+        st.stop()
+
+# Overview
+total = len(df)
+exited = int(df["Exited"].sum())
+churn = exited / total * 100
+
+c1, c2, c3 = st.columns(3)
+c1.metric("Total Customers", f"{total:,}")
+c2.metric("Exited Customers", f"{exited:,}")
+c3.metric("Churn Rate", f"{churn:.2f}%")
+
+# Overall churn
+st.header("1. Customer Churn Overview")
+fig, ax = plt.subplots()
+ax.bar(["Retained", "Exited"],
+       [(df.Exited == 0).sum(), exited])
+ax.set_ylabel("Number of Customers")
+st.pyplot(fig)
+plt.close(fig)
+
+# Geography
+st.header("2. Churn by Geography")
+geo = df.groupby("Geography").Exited.mean() * 100
+st.bar_chart(geo)
+
+# Age groups
+st.header("3. Churn by Age Group")
+df["AgeGroup"] = pd.cut(
+    df["Age"],
+    [0, 25, 35, 45, 55, 65, 120],
+    labels=["Under 25", "26-35", "36-45",
+            "46-55", "56-65", "Above 65"]
+)
+age = df.groupby("AgeGroup", observed=False).Exited.mean() * 100
+st.bar_chart(age)
+
+# Product analysis
+st.header("4. Churn by Number of Products")
+products = df.groupby("NumOfProducts").Exited.mean() * 100
+st.bar_chart(products)
+
+# Activity analysis
+st.header("5. Churn by Customer Activity")
+activity = df.groupby("IsActiveMember").Exited.mean() * 100
+activity.index = ["Inactive", "Active"]
+st.bar_chart(activity)
+
+# KMeans clustering
+st.header("6. Customer Segmentation using K-Means")
+
+numeric = [
+    "CreditScore", "Age", "Tenure", "Balance",
+    "NumOfProducts", "HasCrCard",
+    "IsActiveMember", "EstimatedSalary"
+]
+
+categorical = ["Geography", "Gender"]
+
+encoder = ColumnTransformer([
+    ("num", StandardScaler(), numeric),
+    ("cat", OneHotEncoder(handle_unknown="ignore"), categorical)
+])
+
+X = encoder.fit_transform(df[numeric + categorical])
+
+k = st.slider("Select number of customer segments", 2, 7, 3)
+
+model = KMeans(n_clusters=k, random_state=42, n_init=10)
+df["Segment"] = model.fit_predict(X)
+
+score = silhouette_score(X, df["Segment"])
+st.metric("Silhouette Score", f"{score:.3f}")
+
+profile = df.groupby("Segment").agg(
+    Customers=("Exited", "size"),
+    Churn_Rate=("Exited", "mean"),
+    Average_Age=("Age", "mean"),
+    Average_Balance=("Balance", "mean"),
+    Active_Rate=("IsActiveMember", "mean")
+).reset_index()
+
+st.dataframe(profile, use_container_width=True)
+
+st.header("7. Business Recommendations")
+st.markdown("""
+- Investigate geographical differences in customer churn.
+- Improve engagement with inactive customers.
+- Review customer product preferences.
+- Monitor customer retention regularly.
+- Use customer segmentation to plan retention strategies.
+""")
+
+st.success("European Banking Customer Analytics Dashboard Loaded Successfully!")
